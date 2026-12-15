@@ -815,6 +815,13 @@ export async function startView(host: Host, signal: AbortSignal): Promise<ViewHa
     drawAimGuide();
   }
 
+  // The engine starts while the view is detached. Desktop tiling changes the
+  // play area without a browser resize, so follow the canvas itself.
+  const fitCourse = () => {
+    if (disposed || signal.aborted || !canvas.isConnected || !canvas.clientWidth || !canvas.clientHeight) return;
+    engine?.resize();
+  };
+  const courseSize = new ResizeObserver(fitCourse);
   const desktopWindow = element.closest<HTMLElement>(".window");
   const windowObserver = desktopWindow ? new MutationObserver(() => {
     if (desktopWindow.hasAttribute("hidden") || !desktopWindow.classList.contains("focused") || desktopWindow.classList.contains("rolled")) suspend();
@@ -849,6 +856,8 @@ export async function startView(host: Host, signal: AbortSignal): Promise<ViewHa
     announce("Building the first hole…");
     rebuildHole();
     updatePhysicsStep();
+    courseSize.observe(canvas);
+    window.addEventListener("resize", fitCourse);
     engine.runRenderLoop(() => {
       if (disposed || !scene) return;
       scene.render();
@@ -888,6 +897,8 @@ export async function startView(host: Host, signal: AbortSignal): Promise<ViewHa
       disposed = true;
       cancelAim();
       clearWatch();
+      courseSize.disconnect();
+      window.removeEventListener("resize", fitCourse);
       windowObserver?.disconnect();
       window.removeEventListener("blur", blur);
       document.removeEventListener("visibilitychange", visibility);

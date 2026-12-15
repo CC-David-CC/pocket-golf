@@ -77,3 +77,6 @@
   background-color: #e4ead9;
   opacity: 1;
 }
+
+/* Keep the drawing buffer from setting the flex layout’s intrinsic height. */
+.pocket-golf-stage > canvas { position: absolute; inset: 0; }
