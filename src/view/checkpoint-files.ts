@@ -1,4 +1,5 @@
 import type {Host} from "./run.ts";
+import {MAX_CHECKPOINT_BYTES} from "../model/golf.ts";
 
 // Bind a round to the session that opened it. A fresh guest session can reuse
 // a subject, but must never inherit the previous tab's checkpoint handles.
@@ -22,11 +23,22 @@ export function checkpointFiles(host: Host) {
     }
     return files;
   }
-  const bind = (path: string) => {
+  async function read(path: string, expectedSha256?: string) {
+    const files = await context();
+    const target = files.path(path);
+    const file = await files.files.readBounded(target, MAX_CHECKPOINT_BYTES, {signal: host.signal});
+    if (!valid() || !files.valid()) throw new Error("The session changed. Reopen Pocket Golf.");
+    if (file.status === "conflict") throw new Error("Resolve the conflict in Files first.");
+    if (expectedSha256 !== undefined && file.sha256 !== expectedSha256) {
+      throw new Error("The selected checkpoint changed. Refresh Files and select it again.");
+    }
+    return {files, target, file};
+  }
+  const bind = (path: string, sha256: string) => {
     if (!valid() || !host.w) return;
-    host.w.launchContext = Object.freeze({version: 1, storage, path, owner});
+    host.w.launchContext = Object.freeze({version: 1, storage, path, owner, sha256});
     host.w.title = path.split("/").pop() + " — Pocket Golf";
     host.desktop?.render();
   };
-  return {owner, guest, valid, context, bind};
+  return {owner, guest, valid, context, read, bind};
 }

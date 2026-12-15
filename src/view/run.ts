@@ -28,6 +28,7 @@ import {
 
 interface StoredFile {
   data: Uint8Array;
+  sha256: string;
   version: string;
   status?: string;
 }
@@ -40,7 +41,8 @@ interface FileContext {
   name(value: string): string;
   files: {
     read(path: string): Promise<StoredFile>;
-    write(path: string, data: Uint8Array, expected?: string | null): Promise<{version: string; status?: string}>;
+    readBounded(path: string, limit: number, options: {signal?: AbortSignal}): Promise<StoredFile>;
+    write(path: string, data: Uint8Array, expected?: string | null): Promise<{version: string; sha256: string; status?: string}>;
     stat?(path: string): Promise<{version: string; status?: string; bytes?: number}>;
     subscribe?(callback: () => void): () => void;
   };
@@ -57,7 +59,7 @@ export interface Host {
   w?: {
     title?: string;
     ownerSub?: string;
-    launchContext?: {version: 1; storage: "mirror" | "temporary"; path: string; owner: string};
+    launchContext?: {version: 1; storage: "mirror" | "temporary"; path: string; owner: string; sha256?: string};
     pocketGolf?: WindowState;
   };
   ui: {
@@ -601,7 +603,7 @@ export async function startView(host: Host, signal: AbortSignal): Promise<ViewHa
       savedPath = target;
       savedVersion = result.version;
       if (path.value === requested) path.value = target;
-      checkpoints.bind(target);
+      checkpoints.bind(target, result.sha256);
       committed = true;
       windowState.dirty = usedLastStable || revision !== atRevision;
       watch(context, target, result.version);
@@ -622,7 +624,7 @@ export async function startView(host: Host, signal: AbortSignal): Promise<ViewHa
     }
   }
 
-  async function open(selected?: string): Promise<void> {
+  async function open(selected?: string, expectedSha256?: string): Promise<void> {
     if (busy || !valid()) return;
     busy = true;
     session.pause();
@@ -643,11 +645,8 @@ export async function startView(host: Host, signal: AbortSignal): Promise<ViewHa
       if (!valid() || revision !== atRevision) throw new Error("The round changed while confirming; try again.");
       const choice = selected || await host.storage.pickFile({extensions: [".json"], signal});
       if (!choice || !valid()) return;
-      const context = await checkpoints.context();
-      const target = context.path(choice);
-      const file = await context.files.read(target);
+      const {files: context, target, file} = await checkpoints.read(choice, expectedSha256);
       if (!valid() || !context.valid()) return;
-      if (file.status === "conflict") throw new Error("Resolve the conflict in Files first.");
       replacement = decodeCheckpoint(new TextDecoder("utf-8", {fatal: true}).decode(file.data));
       if (!valid() || revision !== atRevision) throw new Error("The round changed while opening; try again.");
       session.applyCheckpoint(replacement);
@@ -658,7 +657,7 @@ export async function startView(host: Host, signal: AbortSignal): Promise<ViewHa
       windowState.dirty = false;
       rebuildHole();
       updatePhysicsStep();
-      checkpoints.bind(target);
+      checkpoints.bind(target, file.sha256);
       watch(context, target, file.version);
       refresh();
       announce("Checkpoint loaded and paused. Choose Start / resume when ready.");
@@ -881,8 +880,9 @@ export async function startView(host: Host, signal: AbortSignal): Promise<ViewHa
       updatePhysicsStep();
       refresh();
     });
-    if (host.w?.launchContext && checkpoints.valid()) {
-      queueMicrotask(() => void open(host.w!.launchContext!.path));
+    const launch = host.w?.launchContext;
+    if (launch && checkpoints.valid()) {
+      queueMicrotask(() => void open(launch.path, launch.sha256));
     } else {
       announce("Press Start / resume, then drag on the course or use Aim and Putt.");
     }

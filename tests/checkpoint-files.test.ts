@@ -8,10 +8,19 @@ function fixture(guest = true) {
   const session = {public: {kind: guest ? "anonymous" : "registered"}};
   let current = session;
   const calls: string[] = [];
+  const stored = {data: new Uint8Array([42]), sha256: "a".repeat(64), version: "one", status: "synced"};
   const files = {
     owner: "test-owner",
     valid: () => session === current,
     storage: guest ? "temporary" : undefined,
+    path: (value: string) => value.startsWith("/") ? value : "/" + value,
+    files: {
+      readBounded: async (path: string, limit: number) => {
+        assert.equal(path, "/Hole 2.game.json");
+        assert.equal(limit, 2 * 1024 * 1024);
+        return stored;
+      },
+    },
   };
   const host = {
     session: () => current,
@@ -24,7 +33,7 @@ function fixture(guest = true) {
       mirrorFileContext: async () => { calls.push("mirror"); return files; },
     },
   } as unknown as Host;
-  return {host, files, calls, switchSession() { current = {...session}; }};
+  return {host, files, stored, calls, switchSession() { current = {...session}; }};
 }
 
 describe("Pocket Golf checkpoint location", () => {
@@ -34,10 +43,20 @@ describe("Pocket Golf checkpoint location", () => {
       const {host, calls, files} = fixture(guest);
       const round = checkpointFiles(host);
       assert.equal(await round.context(), files);
-      round.bind("/Hole 2.game.json");
-      assert.deepEqual(host.w?.launchContext, {version: 1, storage, owner: files.owner, path: "/Hole 2.game.json"});
+      const sha256 = "a".repeat(64);
+      round.bind("/Hole 2.game.json", sha256);
+      assert.deepEqual(host.w?.launchContext, {version: 1, storage, owner: files.owner, path: "/Hole 2.game.json", sha256});
       assert.equal(host.w?.title, "Hole 2.game.json — Pocket Golf");
       assert.deepEqual(calls, [storage, "render"]);
+    });
+
+    it("opens only the selected " + storage + " revision and rejects conflicts", async () => {
+      const {host, stored} = fixture(guest);
+      const round = checkpointFiles(host);
+      assert.equal((await round.read("/Hole 2.game.json", stored.sha256)).file, stored);
+      await assert.rejects(round.read("/Hole 2.game.json", "b".repeat(64)), /checkpoint changed/);
+      stored.status = "conflict";
+      await assert.rejects(round.read("/Hole 2.game.json"), /Resolve the conflict in Files/);
     });
 
     it("rejects a changed " + storage + " session even if the subject repeats", async () => {
@@ -48,7 +67,7 @@ describe("Pocket Golf checkpoint location", () => {
       await assert.rejects(pending);
       assert.equal(round.valid(), false);
       await assert.rejects(round.context());
-      round.bind("/stale.game.json");
+      round.bind("/stale.game.json", "a".repeat(64));
       assert.equal(host.w?.launchContext, undefined);
       assert.deepEqual(calls, [storage]);
     });

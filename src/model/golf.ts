@@ -2,6 +2,7 @@ export const SAVE_FORMAT = "ksu.game.save";
 export const SAVE_APP_ID = "pocket-golf";
 export const SAVE_KIND = "pocket-golf-checkpoint/1";
 export const CONTENT_VERSION = "1";
+export const MAX_CHECKPOINT_BYTES = 2 * 1024 * 1024;
 
 export interface Vec2 {
   x: number;
@@ -273,7 +274,7 @@ export function encodeCheckpoint(session: PocketGolfSession): string {
   });
 }
 
-export function decodeCheckpoint(text: string, maxBytes = 2 * 1024 * 1024): Checkpoint {
+export function decodeCheckpoint(text: string, maxBytes = MAX_CHECKPOINT_BYTES): Checkpoint {
   if (new TextEncoder().encode(text).byteLength > maxBytes) throw new CheckpointError("Save file is too large");
   let parsed: unknown;
   try {
