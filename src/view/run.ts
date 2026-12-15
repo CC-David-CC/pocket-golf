@@ -14,6 +14,7 @@ import { PhysicsShapeType } from "@babylonjs/core/Physics/v2/IPhysicsEnginePlugi
 import { HavokPlugin } from "@babylonjs/core/Physics/v2/Plugins/havokPlugin.js";
 import "@babylonjs/core/Physics/physicsEngineComponent.js";
 import { Scene } from "@babylonjs/core/scene.js";
+import { checkpointFiles } from "./checkpoint-files.js";
 import { GolfAudio } from "../audio/synth.js";
 import {
   HOLES,
@@ -32,6 +33,7 @@ interface StoredFile {
 }
 
 interface FileContext {
+  storage?: "temporary" | "mirror";
   owner: string;
   valid(): boolean;
   path(value: string): string;
@@ -46,15 +48,16 @@ interface FileContext {
 
 interface WindowState {
   dirty: boolean;
-  launchContext?: {version: 1; storage: "mirror"; path: string; owner: string};
 }
 
 export interface Host {
+  session?(): {public: {kind: string}} | null;
+  desktop?: {render(): void};
   signal?: AbortSignal;
   w?: {
     title?: string;
     ownerSub?: string;
-    launchContext?: {version: 1; storage: "mirror"; path: string; owner: string};
+    launchContext?: {version: 1; storage: "mirror" | "temporary"; path: string; owner: string};
     pocketGolf?: WindowState;
   };
   ui: {
@@ -64,7 +67,9 @@ export interface Host {
     confirm?(message: string, options?: {title?: string; confirmLabel?: string; cancelLabel?: string; danger?: boolean; signal?: AbortSignal}): Promise<boolean>;
   };
   storage: {
-    signedInSubject(): string;
+    signedInSubject(): string | null;
+    workspaceOwner?(): string | null;
+    workspaceMirrorContext?(): Promise<FileContext>;
     mirrorFileContext(): Promise<FileContext>;
     pickFile(options: {extensions: string[]; signal?: AbortSignal}): Promise<string | null>;
     pickFolder(options: {signal?: AbortSignal}): Promise<string | null>;
@@ -81,7 +86,8 @@ const FIXED_STEP = 1 / 90;
 
 export async function startView(host: Host, signal: AbortSignal): Promise<ViewHandle> {
   const {make, textButton, appInput} = host.ui;
-  const owner = host.w?.launchContext?.owner || host.storage.signedInSubject();
+  const checkpoints = checkpointFiles(host);
+  const {owner} = checkpoints;
   const windowState = host.w?.pocketGolf ?? {dirty: false};
   if (host.w) {
     host.w.pocketGolf = windowState;
@@ -181,6 +187,7 @@ export async function startView(host: Host, signal: AbortSignal): Promise<ViewHa
   const path = appInput("Pocket Golf checkpoint path", host.w?.launchContext?.path || "/Pocket Golf.game.json");
   const folderButton = textButton("Choose folder", () => void chooseFolder());
   fileCard.append(fileRow, path, folderButton);
+  if (checkpoints.guest) fileCard.append(make("p", "", "Guest saves stay in this tab. Download a copy from Files before leaving."));
 
   const settings = document.createElement("details");
   settings.append(make("summary", "", "Settings"));
@@ -225,7 +232,7 @@ export async function startView(host: Host, signal: AbortSignal): Promise<ViewHa
   layout.append(stage, side);
   element.append(header, layout);
 
-  const valid = () => !disposed && !signal.aborted && owner === host.storage.signedInSubject();
+  const valid = () => !disposed && !signal.aborted && checkpoints.valid();
   const setDirty = (value: boolean) => {
     windowState.dirty = value;
     if (value) revision++;
@@ -536,7 +543,7 @@ export async function startView(host: Host, signal: AbortSignal): Promise<ViewHa
     try {
       const folder = await host.storage.pickFolder({signal});
       if (folder === null || !valid()) return;
-      const context = await host.storage.mirrorFileContext();
+      const context = await checkpoints.context();
       if (!valid() || !context.valid()) return;
       path.value = context.path((folder === "/" ? "" : folder) + "/" + context.name(path.value.split("/").pop() || "Pocket Golf.game.json"));
     } catch (error) {
@@ -564,7 +571,7 @@ export async function startView(host: Host, signal: AbortSignal): Promise<ViewHa
     windowState.dirty = true;
     let committed = false;
     try {
-      const context = await host.storage.mirrorFileContext();
+      const context = await checkpoints.context();
       const target = context.path(requested);
       if (!target.toLowerCase().endsWith(".game.json")) throw new Error("Use a .game.json file name.");
       let expected: string | null = null;
@@ -594,10 +601,7 @@ export async function startView(host: Host, signal: AbortSignal): Promise<ViewHa
       savedPath = target;
       savedVersion = result.version;
       if (path.value === requested) path.value = target;
-      if (host.w) {
-        host.w.launchContext = Object.freeze({version: 1, storage: "mirror", path: target, owner});
-        host.w.title = target.split("/").pop() + " — Pocket Golf";
-      }
+      checkpoints.bind(target);
       committed = true;
       windowState.dirty = usedLastStable || revision !== atRevision;
       watch(context, target, result.version);
@@ -607,7 +611,8 @@ export async function startView(host: Host, signal: AbortSignal): Promise<ViewHa
           ? "Saved the last settled checkpoint; the current roll was not included."
           : revision !== atRevision
             ? "Saved an earlier checkpoint; newer changes are unsaved."
-            : "Checkpoint saved to My files; syncing with the server.");
+            : checkpoints.guest ? "Checkpoint saved in this tab. Download a copy from Files before leaving."
+              : "Checkpoint saved to My files; syncing with the server.");
     } catch (error) {
       announce("Could not save checkpoint: " + (error instanceof Error ? error.message : "unknown error"));
     } finally {
@@ -638,7 +643,7 @@ export async function startView(host: Host, signal: AbortSignal): Promise<ViewHa
       if (!valid() || revision !== atRevision) throw new Error("The round changed while confirming; try again.");
       const choice = selected || await host.storage.pickFile({extensions: [".json"], signal});
       if (!choice || !valid()) return;
-      const context = await host.storage.mirrorFileContext();
+      const context = await checkpoints.context();
       const target = context.path(choice);
       const file = await context.files.read(target);
       if (!valid() || !context.valid()) return;
@@ -653,10 +658,7 @@ export async function startView(host: Host, signal: AbortSignal): Promise<ViewHa
       windowState.dirty = false;
       rebuildHole();
       updatePhysicsStep();
-      if (host.w) {
-        host.w.launchContext = Object.freeze({version: 1, storage: "mirror", path: target, owner});
-        host.w.title = target.split("/").pop() + " — Pocket Golf";
-      }
+      checkpoints.bind(target);
       watch(context, target, file.version);
       refresh();
       announce("Checkpoint loaded and paused. Choose Start / resume when ready.");
@@ -870,7 +872,7 @@ export async function startView(host: Host, signal: AbortSignal): Promise<ViewHa
       updatePhysicsStep();
       refresh();
     });
-    if (host.w?.launchContext?.storage === "mirror" && host.w.launchContext.owner === owner) {
+    if (host.w?.launchContext && checkpoints.valid()) {
       queueMicrotask(() => void open(host.w!.launchContext!.path));
     } else {
       announce("Press Start / resume, then drag on the course or use Aim and Putt.");
