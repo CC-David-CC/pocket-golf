@@ -58,3 +58,22 @@
     padding: 10px 18px;
   }
 }
+
+/* Keep the light course interface legible inside the dark WebOS Desktop. */
+.pocket-golf {
+  --pocket-golf-ink: #263724;
+  color: var(--pocket-golf-ink);
+  color-scheme: light;
+}
+
+.pocket-golf .pocket-golf-view :is(button, select, input:not([type="checkbox"], [type="range"])) {
+  color: var(--pocket-golf-ink);
+  background-color: #f8faf4;
+  border-color: #6b8063;
+}
+
+.pocket-golf .pocket-golf-view button:disabled {
+  color: #52634d;
+  background-color: #e4ead9;
+  opacity: 1;
+}
